@@ -103,6 +103,7 @@ fun BatonApp() {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val apiKeyStore = remember(context) { SecureApiKeyStore(context.applicationContext) }
+    val chatHistoryStore = remember(context) { ChatHistoryStore(context.applicationContext) }
     var prompt by remember { mutableStateOf("") }
     val messages = remember { mutableStateListOf<ChatMessage>() }
     val listState = rememberLazyListState()
@@ -110,6 +111,8 @@ fun BatonApp() {
     var showSettings by remember { mutableStateOf(false) }
     var isSavingKey by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
+    var isHistoryLoading by remember { mutableStateOf(true) }
+    var historyRevision by remember { mutableStateOf(0) }
     var conversationId by remember { mutableStateOf(0) }
     var settingsError by remember { mutableStateOf<String?>(null) }
     var responseError by remember { mutableStateOf<String?>(null) }
@@ -122,9 +125,29 @@ fun BatonApp() {
         }
     }
 
+    LaunchedEffect(chatHistoryStore) {
+        val savedMessages = withContext(Dispatchers.IO) { chatHistoryStore.load() }
+        if (messages.isEmpty()) {
+            messages.addAll(savedMessages)
+        }
+        isHistoryLoading = false
+    }
+
+    LaunchedEffect(messages.size, isHistoryLoading) {
+        if (isHistoryLoading) return@LaunchedEffect
+        historyRevision += 1
+        val revision = historyRevision
+        if (messages.isEmpty()) {
+            withContext(Dispatchers.IO) { chatHistoryStore.clear(revision) }
+        } else {
+            withContext(Dispatchers.IO) { chatHistoryStore.save(messages.toList(), revision) }
+        }
+    }
+
     fun sendPrompt(text: String) {
         val cleanText = text.trim()
         if (cleanText.isEmpty()) return
+        if (isHistoryLoading) return
         if (isLoading) return
         if (!hasSavedKey) {
             settingsError = "Add a Gemini API key to start chatting."
@@ -208,6 +231,7 @@ fun BatonApp() {
                 NavigationDrawerItem(
                     label = { Text("New chat") },
                     selected = false,
+                    enabled = !isHistoryLoading,
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
                     onClick = {
                         conversationId += 1
@@ -297,6 +321,7 @@ fun BatonApp() {
                     onPromptChange = { prompt = it },
                     onSend = { sendPrompt(prompt) },
                     isLoading = isLoading,
+                    isHistoryLoading = isHistoryLoading,
                     modifier = Modifier
                         .imePadding()
                         .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -534,6 +559,7 @@ private fun PromptComposer(
     onPromptChange: (String) -> Unit,
     onSend: () -> Unit,
     isLoading: Boolean,
+    isHistoryLoading: Boolean,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -563,7 +589,7 @@ private fun PromptComposer(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(
                     onSend = {
-                        if (prompt.isNotBlank() && !isLoading) {
+                        if (prompt.isNotBlank() && !isLoading && !isHistoryLoading) {
                             onSend()
                         }
                     }
@@ -582,7 +608,7 @@ private fun PromptComposer(
             )
             IconButton(
                 onClick = onSend,
-                enabled = prompt.isNotBlank() && !isLoading
+                enabled = prompt.isNotBlank() && !isLoading && !isHistoryLoading
             ) {
                 if (isLoading) {
                     CircularProgressIndicator(
