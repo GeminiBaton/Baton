@@ -231,7 +231,6 @@ fun BatonApp() {
                 NavigationDrawerItem(
                     label = { Text("New chat") },
                     selected = false,
-                    enabled = !isHistoryLoading,
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
                     onClick = {
                         conversationId += 1
