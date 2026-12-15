@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,7 +13,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,19 +28,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -64,18 +62,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.geminibaton.app.ui.theme.BatonTheme
-import kotlinx.coroutines.delay
+import java.io.IOException
+import java.security.GeneralSecurityException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class ChatMessage(
     val text: String,
@@ -99,29 +98,76 @@ class MainActivity : ComponentActivity() {
 fun BatonApp() {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val apiKeyStore = remember(context) { SecureApiKeyStore(context.applicationContext) }
     var prompt by remember { mutableStateOf("") }
     val messages = remember { mutableStateListOf<ChatMessage>() }
     val listState = rememberLazyListState()
-    var selectedSection by remember { mutableStateOf("Gemini Baton") }
+    var hasSavedKey by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var isSavingKey by remember { mutableStateOf(false) }
+    var isLoading by remember { mutableStateOf(false) }
+    var conversationId by remember { mutableStateOf(0) }
+    var settingsError by remember { mutableStateOf<String?>(null) }
+    var responseError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(apiKeyStore) {
+        try {
+            hasSavedKey = withContext(Dispatchers.IO) { apiKeyStore.get() != null }
+        } catch (error: GeneralSecurityException) {
+            settingsError = "The saved API key cannot be decrypted. Add it again in Settings."
+        }
+    }
 
     fun sendPrompt(text: String) {
         val cleanText = text.trim()
         if (cleanText.isEmpty()) return
+        if (isLoading) return
+        if (!hasSavedKey) {
+            settingsError = "Add a Gemini API key to start chatting."
+            showSettings = true
+            return
+        }
+
         messages += ChatMessage(cleanText, true)
         prompt = ""
+        responseError = null
+        isLoading = true
+        val requestConversationId = conversationId
+        val requestMessages = messages.toList()
         scope.launch {
-            delay(650)
-            val response = when {
-                cleanText.contains("gamma", ignoreCase = true) ->
-                    "I can help you turn an idea into a clear Gamma-style presentation. Start with the topic, audience, and the number of slides you want."
-                cleanText.contains("photo", ignoreCase = true) ||
-                    cleanText.contains("image", ignoreCase = true) ->
-                    "I can help refine an image prompt or explain how to compose the shot. Tell me the subject and the visual style you want."
-                else ->
-                    "I’m ready to help with that. Here’s a clear next step: define the goal, the audience, and any constraints, then I can organize the solution."
+            try {
+                val apiKey = withContext(Dispatchers.IO) { apiKeyStore.get() }
+                if (apiKey == null) {
+                    if (conversationId == requestConversationId) {
+                        hasSavedKey = false
+                        settingsError = "Add a Gemini API key to start chatting."
+                        showSettings = true
+                    }
+                    return@launch
+                }
+                val response = withContext(Dispatchers.IO) {
+                    GeminiApi.generateReply(apiKey, requestMessages)
+                }
+                if (conversationId == requestConversationId) {
+                    messages += ChatMessage(response, false)
+                }
+            } catch (error: IOException) {
+                if (conversationId == requestConversationId) {
+                    responseError = error.message
+                        ?: "Could not connect to Gemini. Check your connection and try again."
+                }
+            } catch (error: GeneralSecurityException) {
+                if (conversationId == requestConversationId) {
+                    hasSavedKey = false
+                    settingsError = "The saved API key cannot be decrypted. Add it again in Settings."
+                    showSettings = true
+                }
+            } finally {
+                if (conversationId == requestConversationId) {
+                    isLoading = false
+                }
             }
-            messages += ChatMessage(response, false)
-            listState.animateScrollToItem(messages.lastIndex)
         }
     }
 
@@ -161,26 +207,26 @@ fun BatonApp() {
                     selected = false,
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
                     onClick = {
+                        conversationId += 1
                         messages.clear()
+                        responseError = null
+                        isLoading = false
                         scope.launch { drawerState.close() }
                     },
                     modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                 )
                 NavigationDrawerItem(
-                    label = { Text("My Library") },
-                    selected = false,
-                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
-                    onClick = { selectedSection = "My Library" },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
-                Spacer(Modifier.weight(1f))
-                NavigationDrawerItem(
                     label = { Text("Settings") },
                     selected = false,
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    onClick = { selectedSection = "Settings" },
+                    onClick = {
+                        settingsError = null
+                        showSettings = true
+                        scope.launch { drawerState.close() }
+                    },
                     modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                 )
+                Spacer(Modifier.weight(1f))
                 Spacer(Modifier.height(12.dp))
             }
         }
@@ -237,6 +283,8 @@ fun BatonApp() {
                     ChatList(
                         messages = messages,
                         listState = listState,
+                        isLoading = isLoading,
+                        errorMessage = responseError,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -245,11 +293,56 @@ fun BatonApp() {
                     prompt = prompt,
                     onPromptChange = { prompt = it },
                     onSend = { sendPrompt(prompt) },
+                    isLoading = isLoading,
                     modifier = Modifier
                         .imePadding()
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 )
             }
+        }
+
+        if (showSettings) {
+            ApiKeySettingsDialog(
+                hasSavedKey = hasSavedKey,
+                isSaving = isSavingKey,
+                errorMessage = settingsError,
+                onSave = { apiKey ->
+                    scope.launch {
+                        isSavingKey = true
+                        settingsError = null
+                        try {
+                            withContext(Dispatchers.IO) { apiKeyStore.save(apiKey) }
+                            hasSavedKey = true
+                            showSettings = false
+                        } catch (error: GeneralSecurityException) {
+                            settingsError = error.message ?: "Could not securely save the API key."
+                        } catch (error: IllegalStateException) {
+                            settingsError = error.message ?: "Could not save the API key."
+                        } finally {
+                            isSavingKey = false
+                        }
+                    }
+                },
+                onRemove = {
+                    scope.launch {
+                        isSavingKey = true
+                        settingsError = null
+                        try {
+                            withContext(Dispatchers.IO) { apiKeyStore.clear() }
+                            hasSavedKey = false
+                            showSettings = false
+                        } catch (error: IllegalStateException) {
+                            settingsError = error.message ?: "Could not remove the saved API key."
+                        } finally {
+                            isSavingKey = false
+                        }
+                    }
+                },
+                onDismiss = {
+                    showSettings = false
+                    settingsError = null
+                }
+            )
         }
     }
 }
@@ -346,6 +439,8 @@ private fun SuggestionCard(
 private fun ChatList(
     messages: List<ChatMessage>,
     listState: androidx.compose.foundation.lazy.LazyListState,
+    isLoading: Boolean,
+    errorMessage: String?,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -359,7 +454,40 @@ private fun ChatList(
         items(messages) { message ->
             MessageBubble(message)
         }
+        if (isLoading) {
+            item { LoadingBubble() }
+        }
+        if (errorMessage != null) {
+            item { ErrorBubble(errorMessage) }
+        }
     }
+}
+
+@Composable
+private fun LoadingBubble() {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier
+                .padding(14.dp)
+                .size(20.dp),
+            strokeWidth = 2.dp
+        )
+    }
+}
+
+@Composable
+private fun ErrorBubble(message: String) {
+    Text(
+        text = message,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp),
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodyMedium
+    )
 }
 
 @Composable
@@ -402,6 +530,7 @@ private fun PromptComposer(
     prompt: String,
     onPromptChange: (String) -> Unit,
     onSend: () -> Unit,
+    isLoading: Boolean,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -411,10 +540,7 @@ private fun PromptComposer(
         shape = RoundedCornerShape(26.dp),
         color = MaterialTheme.colorScheme.surface,
         shadowElevation = 4.dp,
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outline
-        )
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Row(
             modifier = Modifier
@@ -422,9 +548,6 @@ private fun PromptComposer(
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = {}) {
-                Icon(Icons.Default.AttachFile, contentDescription = "Attach")
-            }
             BasicTextField(
                 value = prompt,
                 onValueChange = onPromptChange,
@@ -446,24 +569,17 @@ private fun PromptComposer(
                     }
                 }
             )
-            if (prompt.isBlank()) {
-                IconButton(onClick = {}) {
-                    Icon(Icons.Default.Mic, contentDescription = "Voice input")
-                }
-            } else {
-                Surface(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clickable(onClick = onSend),
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Chat,
-                        contentDescription = "Send",
-                        modifier = Modifier.padding(11.dp),
-                        tint = MaterialTheme.colorScheme.onPrimary
+            IconButton(
+                onClick = onSend,
+                enabled = prompt.isNotBlank() && !isLoading
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.dp
                     )
+                } else {
+                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Send")
                 }
             }
         }
