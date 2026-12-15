@@ -20,3 +20,8 @@ Open this repository in Android Studio and run the `app` configuration, or build
 ```bash
 ./gradlew assembleDebug
 ```
+
+GitHub Actions also builds a debug APK on pushes, pull requests, or manual runs.
+Download `baton-debug-apk` from the run's **Artifacts** section and install
+`app-debug.apk` on an Android device. Add your Gemini API key in the app's
+Settings; the key is not included in the APK.
